@@ -55,3 +55,35 @@ ft-vlm-train --config configs/train_local.json
 ```
 
 If you have a GPU with bitsandbytes available, set a larger `model_id` and `use_qlora: true` in your JSON config.
+
+### Qwen2.5‑VL LoRA on local data (3B/8B)
+
+1. Activate env and install:
+
+```
+conda activate ccl
+pip install -e .
+```
+
+2. Place your local dataset at:
+
+```
+src/ft_vlm/dataset/vlm_data_dump/
+  ├─ train.json
+  └─ images/
+```
+
+3. Run with the provided QLoRA configs:
+
+```
+# 3B
+ft-vlm-train --config configs/train_qwen25vl_3b_local.json
+
+# 8B (requires a larger GPU)
+ft-vlm-train --config configs/train_qwen25vl_8b_local.json
+```
+
+Notes:
+
+- These configs expect `train.json` and `images/` under `src/ft_vlm/dataset/vlm_data_dump/`.
+- For CPU-only machines, use the smaller example `configs/train_local.json` to validate the pipeline. Training Qwen2.5‑VL 3B/8B is recommended on a CUDA GPU.

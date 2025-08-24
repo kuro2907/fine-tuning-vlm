@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, List
 
 from peft import LoraConfig, get_peft_model
-from trl import SFTConfig, SFTTrainer
+from transformers import TrainingArguments
+from trl import SFTTrainer
 
 from ft_vlm.dataset.chartqa import load_chartqa_dataset
 from ft_vlm.dataset.local_json import load_local_json_dataset
@@ -47,6 +48,7 @@ class TrainConfig:
     lora_r: int = 16
     lora_alpha: int = 32
     lora_dropout: float = 0.05
+    lora_target_modules: Optional[List[str]] = None
 
 
 def _maybe_init_wandb(project: Optional[str], run_name: Optional[str]) -> None:
@@ -56,8 +58,8 @@ def _maybe_init_wandb(project: Optional[str], run_name: Optional[str]) -> None:
         wandb.init(project=project, name=run_name)
 
 
-def _build_sft_config(cfg: TrainConfig) -> SFTConfig:
-    return SFTConfig(
+def _build_sft_config(cfg: TrainConfig) -> TrainingArguments:
+    return TrainingArguments(
         output_dir=cfg.output_dir,
         num_train_epochs=cfg.num_train_epochs,
         per_device_train_batch_size=cfg.per_device_train_batch_size,
@@ -70,16 +72,25 @@ def _build_sft_config(cfg: TrainConfig) -> SFTConfig:
         save_total_limit=cfg.save_total_limit,
         bf16=cfg.bf16,
         gradient_checkpointing=cfg.gradient_checkpointing,
-        dataset_kwargs={"skip_prepare_dataset": True},
     )
 
 
 def _build_lora_config(cfg: TrainConfig) -> LoraConfig:
+    # Sensible defaults for Qwen2 / Qwen2.5 VL text modules
+    default_targets = [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj",
+    ]
     return LoraConfig(
         r=cfg.lora_r,
         lora_alpha=cfg.lora_alpha,
         lora_dropout=cfg.lora_dropout,
-        target_modules=None,
+        target_modules=cfg.lora_target_modules or default_targets,
         task_type="CAUSAL_LM",
     )
 
@@ -119,10 +130,8 @@ def run_training(cfg: TrainConfig) -> None:
     trainer = SFTTrainer(
         model=model,
         train_dataset=train_dataset,
-        tokenizer=processor.tokenizer,
         args=training_args,
         data_collator=data_collator,
-        max_seq_length=None,
     )
 
     Path(cfg.output_dir).mkdir(parents=True, exist_ok=True)
