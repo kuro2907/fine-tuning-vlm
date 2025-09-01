@@ -87,3 +87,30 @@ Notes:
 
 - These configs expect `train.json` and `images/` under `src/ft_vlm/dataset/vlm_data_dump/`.
 - For CPU-only machines, use the smaller example `configs/train_local.json` to validate the pipeline. Training Qwen2.5‑VL 3B/8B is recommended on a CUDA GPU.
+
+### Single / Multi / Mixed dataset modes (Qwen2.5-VL-3B)
+
+Datasets:
+
+- `src/ft_vlm/dataset/dump_single_image/`
+- `src/ft_vlm/dataset/dump_multi_image/`
+
+Each folder should contain `train.json` (and optionally `test.json`) and an `images/` subfolder.
+
+Six ready-to-run configs for Qwen/Qwen2.5-VL-3B-Instruct:
+
+```
+# Single-image dataset
+ft-vlm-train --config configs/train_qwen25vl_3b_single_lora.json
+ft-vlm-train --config configs/train_qwen25vl_3b_single_full.json
+
+# Multi-image dataset
+ft-vlm-train --config configs/train_qwen25vl_3b_multi_lora.json
+ft-vlm-train --config configs/train_qwen25vl_3b_multi_full.json
+
+# Mixed dataset (merge single+multi with adjustable ratio)
+ft-vlm-train --config configs/train_qwen25vl_3b_mixed_lora.json
+ft-vlm-train --config configs/train_qwen25vl_3b_mixed_full.json
+```
+
+Adjust ratio in mixed mode via `mixed_single_ratio` (0.0–1.0). You can also cap per-dataset sizes with `single_sample_size` and `multi_sample_size`.

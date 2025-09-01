@@ -32,13 +32,26 @@ def _normalize_item(
             messages.append({"role": turn.get("role", "user"), "content": content})
         return {"messages": messages}
 
-    # Otherwise, expect flat fields: image/image_path, question, answer
+    # Otherwise, expect flat fields: image/image_path, question|input, answer|output
     image = item.get("image") or item.get("image_path") or item.get("img")
-    if isinstance(image, str) and images_base_dir and not Path(image).is_absolute():
-        image = str(Path(images_base_dir) / image)
+    if isinstance(image, str) and images_base_dir:
+        p = Path(image)
+        if not p.is_absolute():
+            # First try joining the relative path under images_base_dir
+            candidate = Path(images_base_dir) / p
+            if candidate.exists():
+                image = str(candidate)
+            else:
+                # Fallback: try basename under images_base_dir
+                basename_candidate = Path(images_base_dir) / p.name
+                if basename_candidate.exists():
+                    image = str(basename_candidate)
+                else:
+                    image = str(candidate)
 
-    question = item.get("question") or item.get("query") or ""
-    answer = item.get("answer") or item.get("final_answer") or ""
+    # Support multiple possible keys for text/labels
+    question = item.get("question") or item.get("query") or item.get("input") or ""
+    answer = item.get("answer") or item.get("final_answer") or item.get("output") or ""
 
     messages: List[Dict[str, Any]] = [
         {

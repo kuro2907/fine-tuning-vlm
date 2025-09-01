@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, List
+from typing import Optional, List, Tuple
 
 from peft import LoraConfig, get_peft_model
 from transformers import TrainingArguments
@@ -11,6 +11,10 @@ from trl import SFTTrainer
 
 from ft_vlm.dataset.chartqa import load_chartqa_dataset
 from ft_vlm.dataset.local_json import load_local_json_dataset
+from ft_vlm.dataset.dump_datasets import (
+    load_dump_dataset,
+    merge_mixed_datasets_with_ratio,
+)
 from ft_vlm.model.qwen2_vl import QLoRAConfig, build_model_and_processor
 from ft_vlm.fine_tuning.collator import VLMDataCollator
 
@@ -37,11 +41,22 @@ class TrainConfig:
     gradient_checkpointing: bool = True
 
     # Dataset
-    dataset_name: str = "chartqa"  # "chartqa" or "local_json"
+    dataset_name: str = (
+        "chartqa"  # "chartqa" | "local_json" | "single_dump" | "multi_dump" | "mixed"
+    )
     dataset_split: str = "train"
     dataset_config: Optional[str] = None
     local_json_path: Optional[str] = None
     images_base_dir: Optional[str] = None
+
+    # Dump dataset directories for single/multi image datasets
+    single_dump_dir: Optional[str] = None
+    multi_dump_dir: Optional[str] = None
+
+    # Mixed mode controls
+    mixed_single_ratio: float = 0.5  # share of single dataset in merged set
+    single_sample_size: Optional[int] = None
+    multi_sample_size: Optional[int] = None
 
     # QLoRA
     use_qlora: bool = True
@@ -95,22 +110,15 @@ def _build_lora_config(cfg: TrainConfig) -> LoraConfig:
     )
 
 
-def run_training(cfg: TrainConfig) -> None:
-    _maybe_init_wandb(cfg.wandb_project, cfg.wandb_run_name)
-
-    qlora_cfg = QLoRAConfig(use_qlora=cfg.use_qlora)
-    model, processor, _ = build_model_and_processor(cfg.model_id, qlora_cfg)
-
-    if cfg.use_qlora:
-        lora_config = _build_lora_config(cfg)
-        model = get_peft_model(model, lora_config)
-
+def _build_datasets(cfg: TrainConfig):
+    # Returns (train_dataset, eval_dataset|None)
     if cfg.dataset_name.lower() == "chartqa":
         train_dataset = load_chartqa_dataset(
             split=cfg.dataset_split,
             name=cfg.dataset_config,
             sample_size=cfg.max_train_samples,
         )
+        return train_dataset, None
     elif cfg.dataset_name.lower() == "local_json":
         if not cfg.local_json_path:
             raise ValueError(
@@ -121,8 +129,100 @@ def run_training(cfg: TrainConfig) -> None:
             images_base_dir=cfg.images_base_dir,
             sample_size=cfg.max_train_samples,
         )
+        return train_dataset, None
+    elif cfg.dataset_name.lower() in ("single_dump", "multi_dump"):
+        target_dir = (
+            cfg.single_dump_dir
+            if cfg.dataset_name.lower() == "single_dump"
+            else cfg.multi_dump_dir
+        )
+        if not target_dir:
+            raise ValueError(
+                f"For dataset_name={cfg.dataset_name}, set the corresponding *_dump_dir in config"
+            )
+        # Default images_base_dir to <dataset_dir>/images if not provided
+        from pathlib import Path as _P
+
+        images_base_dir = cfg.images_base_dir or str(_P(target_dir) / "images")
+        train_dataset = load_dump_dataset(
+            dataset_dir=target_dir,
+            split=cfg.dataset_split,
+            images_base_dir=images_base_dir,
+            sample_size=cfg.max_train_samples,
+        )
+        return train_dataset, None
+    elif cfg.dataset_name.lower() == "mixed":
+        if not cfg.single_dump_dir or not cfg.multi_dump_dir:
+            raise ValueError(
+                "For dataset_name=mixed, set single_dump_dir and multi_dump_dir"
+            )
+        # In mixed mode we independently load train/test for each dataset name
+        from datasets import DatasetDict
+
+        from pathlib import Path as _P
+
+        single_images_base_dir = str(_P(cfg.single_dump_dir) / "images")
+        multi_images_base_dir = str(_P(cfg.multi_dump_dir) / "images")
+
+        single_train = load_dump_dataset(
+            dataset_dir=cfg.single_dump_dir,
+            split="train",
+            images_base_dir=single_images_base_dir,
+            sample_size=cfg.single_sample_size,
+        )
+        multi_train = load_dump_dataset(
+            dataset_dir=cfg.multi_dump_dir,
+            split="train",
+            images_base_dir=multi_images_base_dir,
+            sample_size=cfg.multi_sample_size,
+        )
+
+        single_eval = None
+        multi_eval = None
+        try:
+            single_eval = load_dump_dataset(
+                dataset_dir=cfg.single_dump_dir,
+                split="test",
+                images_base_dir=single_images_base_dir,
+                sample_size=None,
+            )
+        except Exception:
+            pass
+        try:
+            multi_eval = load_dump_dataset(
+                dataset_dir=cfg.multi_dump_dir,
+                split="test",
+                images_base_dir=multi_images_base_dir,
+                sample_size=None,
+            )
+        except Exception:
+            pass
+
+        train_merged = merge_mixed_datasets_with_ratio(
+            single_train, multi_train, ratio_a=cfg.mixed_single_ratio
+        )
+        if single_eval is not None and multi_eval is not None:
+            eval_merged = merge_mixed_datasets_with_ratio(
+                single_eval, multi_eval, ratio_a=cfg.mixed_single_ratio
+            )
+        else:
+            eval_merged = None
+        return train_merged, eval_merged
     else:
         raise ValueError(f"Unsupported dataset: {cfg.dataset_name}")
+
+
+def run_training(cfg: TrainConfig) -> None:
+    _maybe_init_wandb(cfg.wandb_project, cfg.wandb_run_name)
+
+    qlora_cfg = QLoRAConfig(use_qlora=cfg.use_qlora)
+    model, processor, _ = build_model_and_processor(cfg.model_id, qlora_cfg)
+
+    if cfg.use_qlora:
+        lora_config = _build_lora_config(cfg)
+        model = get_peft_model(model, lora_config)
+
+    train_dataset, eval_dataset = _build_datasets(cfg)
 
     training_args = _build_sft_config(cfg)
     data_collator = VLMDataCollator(processor, images_base_dir=cfg.images_base_dir)
@@ -130,6 +230,7 @@ def run_training(cfg: TrainConfig) -> None:
     trainer = SFTTrainer(
         model=model,
         train_dataset=train_dataset,
+        eval_dataset=eval_dataset,
         args=training_args,
         data_collator=data_collator,
     )
